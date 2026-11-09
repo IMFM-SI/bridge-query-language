@@ -73,7 +73,9 @@ String literals are single-quoted, with a literal quote written doubled (`'it''s
 ASCII synonyms: `∧`=`&&`, `∨`=`||`, `¬`=`!`, `≤`=`<=`, `≥`=`>=`, `≠`=`!=`, `=`=`==`.
 
 `e₁ / e₂` is the quotient truncated toward zero, so `-7 / 2` is `-3`. A zero divisor
-yields an absent value.
+behaves as the evaluator's native division does: in SQL on SQLite it yields an absent
+value, in SQL on PostgreSQL the query fails with an error response, and in `postprocess`
+the entry evaluates to `null`.
 
 ## Typing
 
@@ -111,8 +113,9 @@ implemented in `Typing.lean`, against the declarative rules in `Rules.lean`:
 
 All six comparisons share one rule: both sides at a single type, result `Bool`. This
 holds at every type — scalars, lists, and products — because lists and products are
-realized as JSON arrays, and a comparison of them is SQLite's comparison over those
-arrays.
+realized as JSON arrays, and a comparison of them is the backend's native comparison
+over those arrays (see *Realization*). The backends order lists and products
+differently; [DIFFERENCES](docs/postgresql/DIFFERENCES.md) gives examples.
 
 ## Queries
 
@@ -165,15 +168,17 @@ In `postprocess` the same two forms test the decoded value: `defined e` is `true
 
 ## Realization
 
-A database connects the language to storage. It maps:
+A database connects the language to storage, in one of two backends: a SQLite file or
+a PostgreSQL database. Each backend compiles a checked query to its own SQL, and both
+map:
 
 - a **domain** → a table or view, whose primary-key columns identify the objects;
 - an **input field** → a column of that table;
 - a **domain field** → a foreign key, compiled to a `LEFT JOIN` of the linked
   table, one join shared by equal object expressions;
-- a **constant** → a fixed SQL expression;
-- a **function** available in the compiled clauses → the SQL function the database
-  names for it;
+- a **constant** → a fixed SQL expression, registered per backend;
+- a **function** available in the compiled clauses → the SQL function the backend
+  registers for it;
 - a query's **condition** → a SQL `WHERE`; its **output** → selected expressions,
   each result cell decoded at its declared type and returned under the name the
   query gave it; its **order** → `ORDER BY`, dropping a key whose compiled form
@@ -186,19 +191,24 @@ column renders as that column's alias. The compiler draws the names from a predi
 the caller supplies, which accepts a name when no table of the database has a column
 of that name.
 
-Lists and products are realized as JSON arrays: a list or tuple literal compiles to
-`json_array(…)`, a tuple projection to `json_extract(…)`, and a comparison of lists or
-tuples is SQLite's comparison over the (canonical) JSON.
+Lists and products are realized as JSON arrays. On SQLite a list or tuple literal
+compiles to `json_array(…)`, a tuple projection to `json_extract(…)`, and a comparison
+of lists or tuples is SQLite's comparison over the (canonical) JSON text. On PostgreSQL
+they are `jsonb` arrays at every depth: a literal compiles to
+`to_jsonb(ARRAY[…]::jsonb[])`, a tuple projection to `->>` with a cast to the
+component's type, and a comparison is native `jsonb` ordering, which compares array
+lengths before elements.
 
 ## Implementation
 
 MathQL is a standalone Lean package. Expressions are parsed by a parser combinator
 (`Parsing.lean`); a whole query is decoded from JSON (`QueryJson.lean`); it is
 elaborated by the bidirectional judgement into an intrinsically-typed `Expr`
-(`Rules.lean`, `Typing.lean`), so ill-typed queries are rejected; and it is
-compiled to a single SQL `SELECT` (`SQLite/Compile.lean`, `SQLite/SQL.lean`). The result cells
-are decoded at their declared types into JSON (`SQLite/Execute.lean`), and the postprocess
-entries are evaluated in Lean (`Postprocess.lean`). One `Expr` serves
-every clause under two interpretations: `compileExpr` gives the SQL image of the
-condition, the output and the order, and `evalPostExpr` evaluates a postprocess entry
-over the decoded row.
+(`Rules.lean`, `Typing.lean`), so ill-typed queries are rejected. The selected
+backend, `SQLite/` or `PostgreSQL/`, compiles it to a single SQL `SELECT`
+(`Compile.lean`, `SQL.lean`) and decodes the result cells at their declared types
+into JSON (`Execute.lean`). `Backend.lean` runs the selected backend; the postprocess
+entries are evaluated in Lean (`Postprocess.lean`), the same for both. One `Expr`
+serves every clause under two interpretations: the backend's `compileExpr` gives the
+SQL image of the condition, the output and the order, and `evalPostExpr` evaluates a
+postprocess entry over the decoded row.

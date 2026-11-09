@@ -18,4 +18,11 @@ import MathQL.SQLite.Execute
 import MathQL.SQLite.SchemaInfo
 import MathQL.SQLite.Constants
 import MathQL.SQLite.Functions
+import MathQL.PostgreSQL.SQLExpr
+import MathQL.PostgreSQL.SQL
+import MathQL.PostgreSQL.Compile
+import MathQL.PostgreSQL.SchemaInfo
+import MathQL.PostgreSQL.Execute
+import MathQL.PostgreSQL.Constants
+import MathQL.PostgreSQL.Functions
 import MathQL.Backend

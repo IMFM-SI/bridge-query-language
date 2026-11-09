@@ -20,6 +20,8 @@ Minimal request:
 
 Do not wrap PostgreSQL division in `NULLIF` or catch its error to manufacture a value. A valid request following a failed SQL query must still work.
 
+Executed 2026-11-09 through `mathql` (`lake exe sqlitetest` for SQLite, `lake exe pgtest` for PostgreSQL 17.11): SQLite returns `{"rows": [[["value", null]]]}`; PostgreSQL returns `{"error": "division by zero (SQLSTATE 22012)"}`, also for `[1 / 0, 1]`, and the next request succeeds. Signed division agrees on both backends and in postprocessing (`-7 / 2` is `-3`). On PostgreSQL, `9223372036854775807 + 1` is `{"error": "bigint out of range (SQLSTATE 22003)"}`.
+
 ## Comparisons of lists and products
 
 Minimal request:
@@ -88,6 +90,18 @@ Code evidence:
 - `MathQL/MathQL/Postprocess.lean`: `evalBinaryOp` throws on a zero divisor. The `.list` and `.tuple` branches of `evalPostExpr` use `mapM`, so that error aborts evaluation of the entire collection. `evalPostprocess` then converts the failed entry to JSON `null`; it does not catch errors separately for each element.
 
 This is an evaluation-error distinction, not a rule that every collection containing a null collapses. A previously decoded null used as an element can remain a null element when no evaluation error is raised. PostgreSQL SQL division by zero still raises a query error under the separate decision above. No changes to postprocessing or agreement between SQL and postprocessing are required.
+
+## Volatile functions in compound sort keys
+
+Known behavior to be aware of, not a requirement. Inside a larger sort expression, PostgreSQL cannot refer to an output alias, so its compiler repeats the output's expression (SQL-02) and a function in it runs again for the sort key. SQLite refers to the alias (`ORDER BY (c3 + 0)`) and evaluates once. With a `VOLATILE` function the PostgreSQL rows are then sorted by values other than the ones they show. `IMMUTABLE` and `STABLE` functions are unaffected.
+
+Minimal request, given a registered function `noise` whose result changes between calls:
+
+```json
+{"domains": [["g", "Graph"]], "output": [["r", "noise(g.num_vertices)"]], "condition": "g.num_vertices == 5", "order": [["r + 0", "asc"]], "limit": 8}
+```
+
+Executed 2026-12-21 on PostgreSQL 17.11 with a temporary registration of `graphs_small.noise(x bigint)` = `x * 1000 + floor(random() * 1000)`, declared `VOLATILE`, since removed. Sorting by the bare output `r` returned ascending values; sorting by `r + 0` returned `5663, 5465, 5317, 5521, 5167, 5307, 5036, 5246`. No dataset registers a function, so no current query can reach this. A possible fix, computing each output once (for example in a `LATERAL` subquery) and sorting on that value, is deferred.
 
 ## Additional differences to verify
 

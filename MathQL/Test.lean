@@ -367,6 +367,105 @@ def toyWithAnswer : SQLite.Registrations :=
   | .obj kvs => kvs.toArray.map (·.1) == #["constants", "domains", "examples", "overview"]
   | _ => false
 
+/-! PostgreSQL compilation, checked on its rendered SQL and bound values. No server needed. -/
+
+/-- The toy database's PostgreSQL registrations: `size` names a function in the schema. -/
+def toyPG : PostgreSQL.Registrations where
+  function := [(.ident "size", ([.string], .int), "length_of")]
+
+/-- The PostgreSQL SQL and parameters of the JSON query `j` against `toyDB` in schema `toy`. -/
+def pgWith (R : PostgreSQL.Registrations) (isSafe : String → Bool) (j : Lean.Json) :
+    Except String (String × Array String) :=
+  Input.Query.fromJson j |>.bind (checkQuery toyDB R.signatures)
+    |>.bind (PostgreSQL.compileQuery toyDB "toy" R isSafe) |>.map fun q => (toString q, q.params)
+
+def pgOf (j : Lean.Json) : Except String (String × Array String) := pgWith toyPG toySafeAlias j
+
+/-- Does `s` contain `t`? -/
+def has (s t : String) : Bool := (s.splitOn t).length > 1
+
+-- Literals are parameters, cast where used: literal arithmetic is bigint (TYPE-04, SQL-03).
+#guard match pgOf (json% { "domains": [], "output": [["x", "2 + 2"]] }) with
+  | .ok (s, ps) => s == "SELECT ($1::bigint + $2::bigint) AS c1 WHERE $3::boolean"
+                   && ps == #["2", "2", "true"]
+  | .error _ => false
+#guard match pgOf (json% { "domains": [], "output": [] }) with
+  | .ok (s, _) => s == "SELECT 1 WHERE $1::boolean"
+  | .error _ => false
+
+-- Columns are used as they are; base tables are schema-qualified and CROSS JOINed.
+#guard match pgOf (jq [("n", "g.n")] "g.n > 3") with
+  | .ok (s, ps) => s == "SELECT c1.\"n\" AS c3 FROM \"toy\".\"graph\" AS c1 CROSS JOIN \"toy\".\"graph\" AS c2 WHERE (c1.\"n\" > $1::bigint)"
+                   && ps == #["3"]
+  | .error _ => false
+
+-- An object lookup without a base table hangs off an aliased one-row source (SQL-01).
+#guard match pgOf (json% { "domains": [], "output": [["n", "Graph['abc'].n"]] }) with
+  | .ok (s, ps) => s == "SELECT c2.\"n\" AS c1 FROM (SELECT 1) AS c3 LEFT JOIN \"toy\".\"graph\" AS c2 ON c2.\"graph6\" = $1::text WHERE $2::boolean"
+                   && ps == #["abc", "true"]
+  | .error _ => false
+
+-- A repeated lookup reuses its join.
+#guard match pgOf (json% { "domains": [], "output": [["n", "Graph['abc'].n + Graph['abc'].n"]] }) with
+  | .ok (s, _) => (s.splitOn "LEFT JOIN").length == 2
+  | .error _ => false
+
+-- Generated LEFT JOINs follow all base tables, so their conditions may use any of them.
+#guard match pgOf (jq [("m", "Graph[id(h)].n")] "true") with
+  | .ok (s, _) => has s "AS c1 CROSS JOIN \"toy\".\"graph\" AS c2 LEFT JOIN \"toy\".\"graph\" AS c4 ON c4.\"graph6\" = c2.\"graph6\""
+  | .error _ => false
+
+-- Ordering: a bare output alias is used as such; inside an expression the output's
+-- expression stands in (SQL-02); a constant key is dropped; an output shadows a variable.
+#guard match pgOf (jqOrder [("m", "g.n")] "true" [("m", "desc")]) with
+  | .ok (s, _) => s.endsWith "ORDER BY c3 DESC"
+  | .error _ => false
+#guard match pgOf (jqOrder [("m", "g.n")] "true" [("m + 1", "asc")]) with
+  | .ok (s, ps) => s.endsWith "ORDER BY (c1.\"n\" + $2::bigint) ASC" && ps == #["true", "1"]
+  | .error _ => false
+#guard match pgOf (jqOrder [("m", "g.n")] "true" [("1", "asc"), ("'a'", "desc")]) with
+  | .ok (s, _) => !has s "ORDER BY"
+  | .error _ => false
+#guard match pgOf (jqOrder [("g", "h.n")] "true" [("g * 2", "asc")]) with
+  | .ok (s, _) => s.endsWith "ORDER BY (c2.\"n\" * $2::bigint) ASC"
+  | .error _ => false
+
+-- Generated aliases avoid the names the predicate rejects (the schema's column names).
+#guard match pgWith toyPG (fun s => !["c1", "c2", "c3"].contains s) (jq [("n", "g.n")] "true") with
+  | .ok (s, _) => s.startsWith "SELECT c4.\"n\" AS c6 FROM \"toy\".\"graph\" AS c4 CROSS JOIN \"toy\".\"graph\" AS c5"
+  | .error _ => false
+
+-- Identifiers are quoted one by one; the limit is a parameter.
+#guard PostgreSQL.SQL.renderQualified "to\"y" "gra ph" == "\"to\"\"y\".\"gra ph\""
+#guard match pgOf (json% { "domains": [["g", "Graph"]], "output": [["n", "g.n"]], "limit": 5 }) with
+  | .ok (s, ps) => s.endsWith "WHERE $1::boolean LIMIT $2::bigint" && ps == #["true", "5"]
+  | .error _ => false
+
+-- A registered function is called in the dataset's schema.
+#guard match pgOf (jq [("k", "size(g.graph6)")] "true") with
+  | .ok (s, _) => has s "\"toy\".\"length_of\"(c1.\"graph6\") AS c3"
+  | .error _ => false
+
+-- Collections compare natively as jsonb, built per TYPE-02; projections extract per TYPE-03.
+#guard match pgOf (jq [("n", "g.n")] "g.ds == [2, 2]") with
+  | .ok (s, _) => s.endsWith "WHERE (c1.\"ds\" = to_jsonb(ARRAY[to_jsonb($1::bigint), to_jsonb($2::bigint)]::jsonb[]))"
+  | .error _ => false
+#guard match pgOf (json% { "domains": [], "output": [["a", "(1, 'x').0"], ["b", "(1, 'x').1"]] }) with
+  | .ok (s, _) => has s "((to_jsonb(ARRAY[to_jsonb($1::bigint), to_jsonb($2::text)]::jsonb[]) ->> 0)::bigint) AS c1"
+                  && has s "(to_jsonb(ARRAY[to_jsonb($3::bigint), to_jsonb($4::text)]::jsonb[]) ->> 1) AS c2"
+  | .error _ => false
+
+-- PostgreSQL's registrations are its own (CONST-01): a constant registered there alone checks
+-- and compiles on PostgreSQL, is unknown on SQLite, and `describe` lists it for PostgreSQL only.
+def toyPGAnswer : PostgreSQL.Registrations := { toyPG with const := [(.ident "answer", .int, .int 42)] }
+#guard match pgWith toyPGAnswer toySafeAlias (json% { "domains": [], "output": [["a", "answer + 1"]] }) with
+  | .ok (s, _) => s == "SELECT ((42)::bigint + $1::bigint) AS c1 WHERE $2::boolean"
+  | .error _ => false
+#guard !elaborates (json% { "domains": [], "output": [["a", "answer + 1"]] })
+#guard (pgOf (json% { "domains": [], "output": [["a", "answer + 1"]] })).toOption.isNone
+#guard (toyDB.describe toyPGAnswer.signatures.const).getObjValD "constants"
+       == json% [{"name": "answer", "type": "int"}]
+
 -- SQL expression rendering, printed for review.
 #eval IO.println (toString (SQLite.SQL.Expr.binop .and
   (.compare .gt (.col "g" "num_vertices") (.int 3)) (.col "g" "is_planar")))

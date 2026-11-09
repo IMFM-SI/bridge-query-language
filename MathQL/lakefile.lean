@@ -28,3 +28,7 @@ lean_exe pgprobe where
 -- `SQLiteTest.lean`.
 lean_exe sqlitetest where
   root := `SQLiteTest
+
+-- TEMPORARY: M3 live PostgreSQL checks against the dev container; see the header of `PgTest.lean`.
+lean_exe pgtest where
+  root := `PgTest

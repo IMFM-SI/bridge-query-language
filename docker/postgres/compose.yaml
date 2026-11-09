@@ -7,7 +7,14 @@
 #
 # Connect with libpq settings:
 #   PGHOST=localhost PGPORT=55432 PGUSER=mathql PGPASSWORD=mathql PGDATABASE=mathql
-# The password is a throwaway for a local, loopback-only server.
+# The passwords are throwaways for a local, loopback-only server.
+#
+# init/ runs once, on an empty volume: it creates the schemas graphs_small and sym_ob_small
+# (owned by `mathql`) and the read-only role `mathql_reader` (password `mathql_reader`), which
+# `mathql --backend postgres` uses. After changing init/, recreate with `down -v`.
+#
+# Temporary fixture rows for M3 (until the importer exists):
+#   docker exec -i mathql-postgres-db-1 psql -U mathql -d mathql -v ON_ERROR_STOP=1 < docker/postgres/fixtures.sql
 name: mathql-postgres
 
 services:
@@ -21,6 +28,7 @@ services:
       - "127.0.0.1:55432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mathql -d mathql"]
       interval: 2s
