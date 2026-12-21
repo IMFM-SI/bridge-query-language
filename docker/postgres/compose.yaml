@@ -13,6 +13,10 @@
 # (owned by `mathql`) and the read-only role `mathql_reader` (password `mathql_reader`), which
 # `mathql --backend postgres` uses. After changing init/, recreate with `down -v`.
 #
+# The cluster is initialized with PostgreSQL's builtin C.UTF-8 locale, so text sorts and compares
+# by Unicode code point on any host, as SQLite's BINARY does (see DIFFERENCES, *Text collation*).
+# initdb runs only on an empty volume: an existing volume keeps its old locale until `down -v`.
+#
 # Temporary fixture rows for M3 (until the importer exists):
 #   docker exec -i mathql-postgres-db-1 psql -U mathql -d mathql -v ON_ERROR_STOP=1 < docker/postgres/fixtures.sql
 name: mathql-postgres
@@ -24,6 +28,7 @@ services:
       POSTGRES_USER: mathql
       POSTGRES_PASSWORD: mathql
       POSTGRES_DB: mathql
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8 --locale=C.UTF-8"
     ports:
       - "127.0.0.1:55432:5432"
     volumes:

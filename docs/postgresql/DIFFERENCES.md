@@ -103,6 +103,14 @@ Minimal request, given a registered function `noise` whose result changes betwee
 
 Executed 2026-12-21 on PostgreSQL 17.11 with a temporary registration of `graphs_small.noise(x bigint)` = `x * 1000 + floor(random() * 1000)`, declared `VOLATILE`, since removed. Sorting by the bare output `r` returned ascending values; sorting by `r + 0` returned `5663, 5465, 5317, 5521, 5167, 5307, 5036, 5246`. No dataset registers a function, so no current query can reach this. A possible fix, computing each output once (for example in a `LATERAL` subquery) and sorting on that value, is deferred.
 
+## Text collation
+
+SQLite compares text bytewise (`BINARY`), which for UTF-8 is Unicode code-point order. PostgreSQL compares text, and strings inside `jsonb`, by the database's default collation. The development database (`docker/postgres/compose.yaml`) is created with PostgreSQL's builtin provider and locale `C.UTF-8` (`POSTGRES_INITDB_ARGS`, decided 2026-12-21), which is also code-point order and does not depend on the host's C library. On it, text orders and comparisons match SQLite.
+
+Executed 2026-12-21 on PostgreSQL 17.11 with `datlocprovider = b`, `datlocale = C.UTF-8`, encoding `UTF8`: graph6 ids on 3 vertices sort `B?`, `BO`, `BW`, `Bw` on both backends; `'B' < 'a'` is `true` and `'Bw' < 'BW'` is `false` on both; `'é' > 'z'` and `'🙂' > 'é'` are `true` on PostgreSQL, as code-point order requires.
+
+**Disclaimer.** This holds only for a database created with this locale. `mathql` uses whatever database libpq selects (CLI-02) and does not check or change its collation; MathQL adds no `COLLATE` to queries. On a database created with another collation, for example `en_US.utf8` under glibc, case and punctuation are weighted differently: graph6 ids, other text and strings inside lists and products may sort and compare differently from SQLite. Before this decision the development database reported `en_US.utf8` with the libc provider and matched SQLite only because its Alpine image uses musl, whose collation is byte order. Setup for other servers (M5) should create the database the same way, e.g. `CREATE DATABASE mathql TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' LOCALE 'C.UTF-8'` (PostgreSQL 17 or later).
+
 ## Additional differences to verify
 
 As implementation proceeds, add minimal queries, actual outcomes, tested versions and test references for null sort order, integer range/overflow, text collation, JSONB projection and presence tests, and nested collection comparisons. Keep untested expectations clearly distinguished from executed regression results.

@@ -323,13 +323,19 @@ def compileQuery (D : Database) (dbSchema : String) (R : Registrations)
     let Δ : SqlCtx :=
       { Γ with ident := (columns.map fun (x, t, a, s) => (x, .output t a s)) ++ Γ.ident }
     let order ← q.order.filterMapM fun ((e, dir) : Expr × Direction) => do
+      -- A key that turns out constant is dropped together with what compiling it added, so
+      -- that no parameter is bound which the SQL does not use.
+      let before ← get
       let s ← match e with
         | .ident x =>
           match Δ.ident.lookup x with
           | some (.output _ a _) => pure (SQL.Expr.ref a)
           | _ => compileExpr Δ e
         | _ => compileExpr Δ e
-      return if s.isConstant then none else some (s, dir)
+      if s.isConstant then
+        set before
+        return none
+      return some (s, dir)
     let limit ← q.limit.mapM fun n => addParam (toString n) .bigint
     let unitAlias ← if froms.isEmpty && !(← get).joins.isEmpty then freshSafeAlias Γ else pure ""
     return (froms, columns.map (fun (_, _, a, s) => (s, a)), cond, order, limit, unitAlias)

@@ -435,6 +435,12 @@ def has (s t : String) : Bool := (s.splitOn t).length > 1
   | .ok (s, _) => s.startsWith "SELECT c4.\"n\" AS c6 FROM \"toy\".\"graph\" AS c4 CROSS JOIN \"toy\".\"graph\" AS c5"
   | .error _ => false
 
+-- A constant sort key is dropped together with its bound values, so the limit stays `$2`.
+#guard match pgOf (json% { "domains": [["g", "Graph"]], "output": [["x", "g.n"]],
+    "order": [["g.n", "desc"], ["1", "asc"], ["'a'", "asc"]], "limit": 5 }) with
+  | .ok (s, ps) => s.endsWith "ORDER BY c1.\"n\" DESC LIMIT $2::bigint" && ps == #["true", "5"]
+  | .error _ => false
+
 -- Identifiers are quoted one by one; the limit is a parameter.
 #guard PostgreSQL.SQL.renderQualified "to\"y" "gra ph" == "\"to\"\"y\".\"gra ph\""
 #guard match pgOf (json% { "domains": [["g", "Graph"]], "output": [["n", "g.n"]], "limit": 5 }) with
